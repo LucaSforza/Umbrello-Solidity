@@ -1,0 +1,40 @@
+{
+  "modelProviders": {
+    "openai": [
+      {
+        "id": "qwen3-standard",
+        "baseUrl": "http://127.0.0.1:8080/v1",
+        "envKey": "LOCAL_API_KEY",
+        "model": "unsloth/Qwen3-Coder-Next-GGUF:Q3_K_XL"
+      },
+      {
+        "id": "qwen3-apex",
+        "baseUrl": "http://127.0.0.1:8080/v1",
+        "envKey": "LOCAL_API_KEY",
+        "model": "mudler/Qwen3-Coder-Next-APEX-GGUF"
+      }
+    ]
+  },
+  "security": {
+    "auth": {
+      "selectedType": "openai"
+    }
+  },
+  "$version": 3,
+  "permissions": {
+    "allow": [
+      "Bash(grep *)",
+      "Bash(find *)",
+      "Bash(make *)",
+      "Bash(ctest *)",
+      "Bash(/caveman *)",
+      "Bash(skill: *)",
+      "Bash(skill *)",
+      "Bash(strings *)",
+      "Bash(cmake *)"
+    ]
+  },
+  "model": {
+    "name": "qwen3-apex"
+  }
+}
