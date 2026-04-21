@@ -17,6 +17,7 @@
 
 #include <QFile>
 #include <QTextStream>
+#include <cstdio>
 #include <qstringliteral.h>
 
 SolidityWriter::SolidityWriter() {}
@@ -57,15 +58,22 @@ void SolidityWriter::writeClass(UMLClassifier *c) {
   QTextStream ts(&fileSol);
 
   // 1. Headers exactly as specified in the MTL
-  ts << "// SPDX-License-Identifier: GNU" << m_endl;
+  ts << "// SPDX-License-Identifier: GPL-3.0 or above" << m_endl;
   ts << "pragma solidity 0.8.34;" << m_endl;
 
   // 2. Contract Declaration
   QString inheritanceStr = QStringLiteral("");
   UMLClassifierList superclasses = c->getSuperClasses();
+
   if (!superclasses.isEmpty()) {
-    inheritanceStr =
-        QStringLiteral(" is ") + cleanName(superclasses.first()->name());
+    UMLClassifier *last = superclasses.last();
+    QString lastString = last->name();
+    superclasses.pop_back();
+    inheritanceStr = QStringLiteral(" is ");
+    for (UMLClassifier *superclass : superclasses) {
+      inheritanceStr += (superclass->name() + QStringLiteral(", "));
+    }
+    inheritanceStr += lastString;
   }
   std::string def = "";
   if (c->isInterface()) {
@@ -75,15 +83,12 @@ void SolidityWriter::writeClass(UMLClassifier *c) {
   }
   ts << def.c_str() << className << inheritanceStr << " {" << m_endl;
 
-  // 3. Sequential body generation following MTL order
-  writeAttributes(c, ts);
-  writeStructs(c, ts);
   writeEnums(c, ts);
   writeModifiers(c, ts);
+  writeAttributes(c, ts);
   writeAssociation(c, ts);
-  writeOperations(c, ts);
   writeStateMachines(c, ts);
-
+  writeOperations(c, ts);
   ts << "}" << m_endl; // End contract/interface
 
   ts.flush();
@@ -112,27 +117,21 @@ void SolidityWriter::writeAttributes(UMLClassifier *c, QTextStream &ts) {
 void SolidityWriter::writeStructs(UMLClassifier *c, QTextStream &ts) {
   // MTL logic: [for (cn : Class | c.ownedElement->filter(Class))] struct
   // [cn.name/]{ [for (p : Property | cn.attribute)] ... } [/for]
-  UMLObjectList elements = c->containedObjects();
-  for (UMLObject *obj : elements) {
-    if (obj->baseType() == UMLObject::ot_Class) {
-      UMLClassifier *inner = static_cast<UMLClassifier *>(obj);
-      // Treat inner classes stereotyped as 'struct' to map directly to Solidity
-      // structs
-      if (inner->stereotype().toLower() == QStringLiteral("struct") ||
-          inner->isAbstract()) {
-        ts << m_indentation << "struct " << cleanName(inner->name()) << " {"
-           << m_endl;
-        for (UMLAttribute *at : inner->getAttributeList()) {
-          QString type = cleanName(at->getTypeName());
-          if (type.isEmpty())
-            type = QStringLiteral("uint256"); // Solidity fallback
-          ts << m_indentation << m_indentation << type << " "
-             << cleanName(at->name()) << ";" << m_endl;
-        }
-        ts << m_indentation << "}" << m_endl;
-      }
-    }
+  // if (obj->baseType() == UMLObject::ot_Class) {
+  UMLClassifier *inner = c;
+  // Treat inner classes stereotyped as 'struct' to map directly to Solidity
+  // structs
+  ts << m_indentation << "struct " << cleanName(inner->name()) << " {"
+     << m_endl;
+  for (UMLAttribute *at : inner->getAttributeList()) {
+    QString type = cleanName(at->getTypeName());
+    if (type.isEmpty())
+      type = QStringLiteral("uint256"); // Solidity fallback
+    ts << m_indentation << m_indentation << type << " " << cleanName(at->name())
+       << ";" << m_endl;
   }
+  ts << m_indentation << "}" << m_endl;
+  // }
 }
 
 void SolidityWriter::writeAssociation(UMLClassifier *c, QTextStream &ts) {
@@ -142,54 +141,43 @@ void SolidityWriter::writeAssociation(UMLClassifier *c, QTextStream &ts) {
 
   int i = 0;
   for (UMLAssociation *a : assocList) {
+    Uml::AssociationType::Enum assocType = a->getAssocType();
+    if (assocType == Uml::AssociationType::Generalization ||
+        assocType == Uml::AssociationType::Realization) {
+      continue;
+    }
+    // printf("%s\n",
+    //        Uml::AssociationType::toString(assocType).toStdString().c_str());
     i++;
     Uml::RoleType::Enum role =
         (a->getObject(Uml::RoleType::A)->name() == c->name()
              ? Uml::RoleType::B
              : Uml::RoleType::A);
+    // Aggregation/composition: only role A (owner) handles
+    if (assocType == Uml::AssociationType::Aggregation ||
+        assocType == Uml::AssociationType::Composition ||
+        assocType == Uml::AssociationType::Dependency) {
+      if (role != Uml::RoleType::B) {
+        continue;
+      }
+    }
+    if (assocType == Uml::AssociationType::Dependency) {
+      UMLObject *obj = a->getObject(Uml::RoleType::B);
+      UMLClassifier *cls = dynamic_cast<UMLClassifier *>(obj);
+      if (cls != NULL) {
+        this->writeStructs(cls, ts);
+        continue;
+      } else {
+        printf("TODO: implement for different UMLObject types\n");
+        continue;
+      }
+    }
     QString roleName = cleanName(a->getRoleName(role));
     if (roleName.isEmpty()) {
       roleName = QStringLiteral("assoc") + QString::number(i);
     }
 
     // Multiplicity check for mapping to arrays [cite: 164]
-    bool okCvt;
-    int nMulti = a->getMultiplicity(role).toInt(&okCvt, 10);
-    bool isCollection =
-        !a->getMultiplicity(role).isEmpty() && (!okCvt || nMulti > 1);
-    QString typeName = cleanName(a->getObject(role)->name());
-
-    if (isCollection) {
-      ts << m_indentation << "mapping( " << typeName << "=> bool)"
-         << " public " << roleName << ";" << m_endl;
-    } else {
-      ts << m_indentation << typeName << " public " << roleName << ";"
-         << m_endl;
-    }
-  }
-}
-
-void SolidityWriter::writeAggregations(UMLClassifier *c, QTextStream &ts) {
-  // Associations represent contract references or arrays of addresses in
-  // Solidity
-  UMLAssociationList assocList = c->getAggregations();
-  assocList.append(c->getCompositions());
-
-  int i = 0;
-  for (UMLAssociation *a : assocList) {
-    i++;
-    Uml::RoleType::Enum role =
-        (a->getObject(Uml::RoleType::A)->name() == c->name()
-             ? Uml::RoleType::B
-             : Uml::RoleType::A);
-    if (role != Uml::RoleType::A) {
-      continue;
-    }
-    QString roleName = cleanName(a->getRoleName(role));
-    if (roleName.isEmpty()) {
-      roleName = QStringLiteral("assoc") + QString::number(i);
-    }
-
     bool okCvt;
     int nMulti = a->getMultiplicity(role).toInt(&okCvt, 10);
     bool isCollection =
@@ -264,7 +252,17 @@ void SolidityWriter::writeOperations(UMLClassifier *c, QTextStream &ts) {
       continue;
 
     QString name = cleanName(op->name());
-    QString vis = toSolidityVisibility(op->visibility());
+    QString vis;
+    if (c->isInterface()) {
+      vis = QStringLiteral("external");
+    } else {
+      vis = toSolidityVisibility(op->visibility());
+    }
+
+    if (stereotype == QStringLiteral("view") ||
+        stereotype == QStringLiteral("payable")) {
+      vis = vis + QStringLiteral(" ") + stereotype;
+    }
 
     QStringList paramStrs;
     UMLAttribute *returnParam = nullptr;
@@ -276,8 +274,9 @@ void SolidityWriter::writeOperations(UMLClassifier *c, QTextStream &ts) {
         returnParam = at;
         continue;
       }
-      paramStrs << cleanName(at->getTypeName()) + QStringLiteral(" ") +
-                       cleanName(at->name());
+      QString typeName = cleanName(at->getTypeName());
+      typeName.replace(QStringLiteral("_"), QStringLiteral(" "));
+      paramStrs << typeName + QStringLiteral(" ") + cleanName(at->name());
     }
 
     if (stereotype == QStringLiteral("event")) {
@@ -298,11 +297,14 @@ void SolidityWriter::writeOperations(UMLClassifier *c, QTextStream &ts) {
       if (!returnType.isEmpty() && returnType != QStringLiteral("void")) {
         ts << " returns (" << returnType << ")";
       }
-
-      ts << " {" << m_endl;
-      ts << formatSourceCode(op->getSourceCode(),
-                             m_indentation + m_indentation);
-      ts << m_indentation << "}" << m_endl;
+      if (!c->isInterface()) {
+        ts << " {" << m_endl;
+        ts << formatSourceCode(op->getSourceCode(),
+                               m_indentation + m_indentation);
+        ts << m_indentation << "}" << m_endl;
+      } else {
+        ts << ";" << m_endl;
+      }
     }
   }
 }

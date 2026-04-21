@@ -37,7 +37,6 @@ private:
   void writeModifiers(UMLClassifier *c, QTextStream &ts);
   void writeOperations(UMLClassifier *c, QTextStream &ts);
   void writeAssociation(UMLClassifier *c, QTextStream &ts);
-  void writeAggregations(UMLClassifier *c, QTextStream &ts);
   void writeInterface(UMLClassifier *c, QTextStream &ts);
   // Stub for the complex StateMachine to Functions conversion from MTL
   void writeStateMachines(UMLClassifier *c, QTextStream &ts);
